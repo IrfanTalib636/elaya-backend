@@ -5,6 +5,7 @@ const errorMiddleware = (err, _req, res, _next) => {
         return res.status(err.statusCode).json({
             success: false,
             message: err.message,
+            ...(err.code ? { code: err.code } : {}),
             ...(err.errors ? { errors: err.errors } : {}),
         });
     }

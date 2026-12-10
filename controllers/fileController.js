@@ -31,6 +31,7 @@ const {
 const { USER_ROLES } = require('../config/constants');
 const { evaluateAndApplySessionLightening } = require('../utils/lighteningSessionService');
 const { normalizeUploadedImage } = require('../services/imageNormalize');
+const { assertRelevantTattooPhoto } = require('../services/tattooPhotoValidation');
 
 const preparedFile = async (file) => normalizeUploadedImage(file.buffer, file.mimetype);
 
@@ -97,6 +98,12 @@ const uploadStaging = asyncHandler(async (req, res) => {
         slot === 'nachsorge' ? FILE_PURPOSE.NACHSORGE : FILE_PURPOSE.CASE_INTAKE;
     const image = await preparedFile(req.file);
 
+    await assertRelevantTattooPhoto({
+        buffer: image.buffer,
+        mimeType: image.mimeType,
+        slot,
+    });
+
     const fileAsset = await FileAsset.create({
         studio: studioId,
         customer: customer._id,
@@ -143,6 +150,13 @@ const uploadCaseIntake = asyncHandler(async (req, res) => {
     await ensureUploadRoot();
 
     const image = await preparedFile(req.file);
+
+    await assertRelevantTattooPhoto({
+        buffer: image.buffer,
+        mimeType: image.mimeType,
+        slot,
+    });
+
     const absPath = caseIntakePath(caseDoc.studio, caseDoc._id, slot, image.mimeType);
 
     const fileAsset = await saveUploadedFile({
