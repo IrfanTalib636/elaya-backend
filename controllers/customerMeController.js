@@ -504,9 +504,9 @@ const exportTransferProtocol = asyncHandler(async (req, res) => {
 
 /**
  * DELETE /customers/me
- * Permanently erases the account and everything attached to it. Irreversible,
- * and required by the App Store privacy policy — the customer must be able to
- * delete their own data without contacting support.
+ * Soft-delete: closes the customer login (App Store requirement) and anonymizes
+ * profile contact fields. Full history (cases, sessions, medical chart, chat,
+ * activity, orders) stays in the DB for studio / platform tracking.
  */
 const deleteMe = asyncHandler(async (req, res) => {
     assertCustomerUser(req.user);
@@ -514,25 +514,30 @@ const deleteMe = asyncHandler(async (req, res) => {
     const customerId = req.user.customer_id;
     const userId = req.user._id;
 
-    // Deliberately not a 404 when the Customer row is already gone: an earlier
-    // run may have been interrupted after deleting it, and the caller must
-    // still be able to finish removing the User row.
+    const existing = await Customer.findById(customerId).select('account_deleted_at').lean();
+    if (existing?.account_deleted_at) {
+        clearRefreshTokenCookie(res);
+        return res.status(200).json({
+            success: true,
+            message: 'Account already closed',
+            data: { deleted: true, already_closed: true },
+        });
+    }
+
     const report = await deleteCustomerAccount({ customerId, userId });
 
     console.info(
         `[account-deletion] user=${userId} customer=${customerId} ${JSON.stringify(report)}`
     );
 
-    // The access token stays cryptographically valid until it expires, but
-    // `protect` now rejects it with 401 because the User is gone. Clearing the
-    // refresh cookie needs the module helper — the cookie is path-scoped to
-    // /api/v1/auth, so a bare res.clearCookie would silently no-op.
+    // Access tokens stop working once the User is gesperrt; clear refresh cookie.
     clearRefreshTokenCookie(res);
 
     res.status(200).json({
         success: true,
-        message: 'Account and all associated data permanently deleted',
-        data: { deleted: true },
+        message:
+            'Account closed. You can no longer sign in. Your history is retained by the studio for tracking and legal retention.',
+        data: { deleted: true, soft_delete: true, history_retained: true },
     });
 });
 

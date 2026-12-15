@@ -910,7 +910,9 @@ const deleteIncompleteCase = asyncHandler(async (req, res) => {
 
     await assertCaseWriteAccess(req.user, caseDoc);
 
-    const studioTestDeleteEnabled = process.env.TEST_CASE_DELETE_ENABLED !== 'false';
+    // Opt-in only: signed / active case hard-delete for studio testing.
+    // Customers may only discard incomplete draft/pending unsigned cases.
+    const studioTestDeleteEnabled = process.env.TEST_CASE_DELETE_ENABLED === 'true';
     const studioHardDeleteAllowed =
         studioTestDeleteEnabled &&
         (req.user.role === USER_ROLES.STUDIO_ADMIN ||

@@ -225,15 +225,42 @@ const run = async () => {
     });
 
     // --- act ---------------------------------------------------------------
-    console.log('\nDeleting account…');
+    console.log('\nClosing account (medical retention mode)…');
     const report = await deleteCustomerAccount({ customerId, userId });
-    console.log(`  report: ${JSON.stringify(report.deleted)}`);
+    console.log(`  report: ${JSON.stringify(report)}`);
 
-    // --- assert: nothing personal survives ---------------------------------
-    console.log('\nPersonal data is gone');
+    // --- assert: login closed; history retained for tracking ---------------
+    console.log('\nActive sessions are cleared; login is closed');
     const emptyChecks = [
-        ['customer profile', Customer, { _id: customerId }],
-        ['login', User, { _id: userId }],
+        ['file access audits', FileAccessAudit, { user: userId }],
+        ['refresh tokens', RefreshToken, { user: userId }],
+        ['password reset tokens', PasswordResetToken, { user: userId }],
+    ];
+    for (const [label, Model, filter] of emptyChecks) {
+        const count = await Model.countDocuments(filter);
+        check(`${label} deleted`, count === 0, `${count} row(s) left`);
+    }
+
+    const closedUser = await User.findById(userId).lean();
+    check('login row retained but locked', Boolean(closedUser));
+    check('login status is gesperrt', closedUser?.status === 'gesperrt');
+    check(
+        'login email scrambled',
+        Boolean(closedUser?.email?.includes('@deleted.elaya.local'))
+    );
+
+    const closedCustomer = await Customer.findById(customerId).lean();
+    check('customer shell retained for medical FKs', Boolean(closedCustomer));
+    check('customer marked account_deleted_at', Boolean(closedCustomer?.account_deleted_at));
+    check(
+        'customer PII anonymized',
+        closedCustomer?.vorname === ANONYMIZED_NAME &&
+            !closedCustomer?.telefon &&
+            !closedCustomer?.strasse
+    );
+
+    console.log('\nFull history is retained for studio / platform tracking');
+    const retainedChecks = [
         ['cases', Case, { customer: customerId }],
         ['case zones', CaseZone, { case: caseId }],
         ['anamnesis', Anamnesis, { case: caseId }],
@@ -245,33 +272,25 @@ const run = async () => {
         ['activity events', ActivityEvent, { customer: customerId }],
         ['file assets', FileAsset, { case: caseId }],
         ['session file assets', FileAsset, { session: sessionId }],
-        ['file access audits', FileAccessAudit, { user: userId }],
-        ['refresh tokens', RefreshToken, { user: userId }],
-        ['password reset tokens', PasswordResetToken, { user: userId }],
     ];
-    for (const [label, Model, filter] of emptyChecks) {
+    for (const [label, Model, filter] of retainedChecks) {
         const count = await Model.countDocuments(filter);
-        check(`${label} deleted`, count === 0, `${count} row(s) left`);
+        check(`${label} retained`, count >= 1, `${count} row(s)`);
     }
 
-    console.log('\nUploaded files are gone');
+    console.log('\nMedical files stay on disk for studio retention');
     for (const [label, relative] of [
         ['intake photo', intakePhoto],
         ['leaflet signature', signature],
         ['anamnesis signature', anamneseSignature],
         ['staging photo', stagingPhoto],
         ['session progress photo', progressPhoto],
-        ['transfer consent signature', transferSignature],
     ]) {
-        check(`${label} unlinked`, !(await exists(relative)));
+        check(`${label} retained on disk`, await exists(relative));
     }
     check(
-        'case directory removed',
-        !(await exists(`${studioId}/cases/${caseId}`))
-    );
-    check(
-        'session directory removed',
-        !(await exists(`${studioId}/sessions/${sessionId}`))
+        'transfer consent signature removed (not medical chart)',
+        !(await exists(transferSignature))
     );
 
     console.log('\nOther customers are untouched');
@@ -324,17 +343,27 @@ const run = async () => {
     console.log('\nRe-running the deletion is safe');
     const second = await deleteCustomerAccount({ customerId, userId });
     check(
-        'second run deletes nothing and does not throw',
-        Object.values(second.deleted).every((n) => n === 0),
-        JSON.stringify(second.deleted)
+        'second run does not throw and keeps soft-delete retention mode',
+        second.mode === 'soft_delete_account_closed_history_retained',
+        JSON.stringify(second)
     );
 
     // --- cleanup -----------------------------------------------------------
+    await Case.deleteMany({ customer: customerId });
+    await CaseZone.deleteMany({ case: caseId });
+    await Anamnesis.deleteMany({ case: caseId });
+    await Session.deleteMany({ customer: customerId });
+    await Appointment.deleteMany({ customer: customerId });
+    await NachsorgeCheck.deleteMany({ customer: customerId });
+    await FileAsset.deleteMany({
+        $or: [{ case: caseId }, { session: sessionId }, { _id: bystanderAssetId }],
+    });
+    await Customer.deleteMany({ _id: customerId });
+    await User.deleteMany({ _id: userId });
     await ShopOrder.deleteMany({ customer: customerId });
     await StudioTransferRequest.deleteMany({ customer: customerId });
     await CrmNote.deleteMany({ customer: customerId });
     await CrmTask.deleteMany({ customer: customerId });
-    await FileAsset.deleteMany({ _id: bystanderAssetId });
     await fs.rm(path.join(UPLOAD_ROOT, studioId.toString()), {
         recursive: true,
         force: true,

@@ -163,6 +163,15 @@ const studioSchema = new mongoose.Schema(
             default: STUDIO_STATUS.AUSSTEHEND,
             index: true,
         },
+        /**
+         * Demo / internal test studios must not appear in customer registration
+         * or studio-picker lists (GET /studios/public).
+         */
+        is_demo: {
+            type: Boolean,
+            default: false,
+            index: true,
+        },
         standorte: {
             type: [standortSchema],
             default: [],

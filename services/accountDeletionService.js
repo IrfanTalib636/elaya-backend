@@ -1,100 +1,51 @@
+const crypto = require('crypto');
 const Customer = require('../models/customerModel');
 const User = require('../models/userModel');
 const Case = require('../models/caseModel');
-const CaseZone = require('../models/caseZoneModel');
-const Session = require('../models/sessionModel');
 const Appointment = require('../models/appointmentModel');
-const Anamnesis = require('../models/anamnesisModel');
-const NachsorgeCheck = require('../models/nachsorgeCheckModel');
 const ChatConversation = require('../models/chatConversationModel');
 const ChatMessage = require('../models/chatMessageModel');
 const ActivityEvent = require('../models/activityEventModel');
-const FileAsset = require('../models/fileAssetModel');
+const Session = require('../models/sessionModel');
+const Anamnesis = require('../models/anamnesisModel');
+const NachsorgeCheck = require('../models/nachsorgeCheckModel');
 const FileAccessAudit = require('../models/fileAccessAuditModel');
 const ShopOrder = require('../models/shopOrderModel');
 const StudioTransferRequest = require('../models/studioTransferRequestModel');
 const RefreshToken = require('../models/refreshTokenModel');
 const PasswordResetToken = require('../models/passwordResetTokenModel');
-const { removeFile, removeDirectory } = require('./fileStorageService');
+const { removeFile } = require('./fileStorageService');
 const {
-    signatureRelativePath,
-    SIGNATURE_FILENAME,
-    SIGNATURE_ANAMNESE_FILENAME,
     isSignatureStoragePath,
 } = require('../utils/signatureStorage');
 const { getIO } = require('../sockets/io');
+const { USER_STATUS, APPOINTMENT_STATUS } = require('../config/constants');
 
 /**
- * Placeholder written over the customer name on records that survive deletion
- * for accounting or consent-audit reasons. Stored strings cannot be translated
- * at render time, and the studio dashboard is German-first.
+ * Placeholder written over the customer name on records that survive account
+ * closure. Stored strings cannot be translated at render time; studio UI is
+ * German-first.
  */
 const ANONYMIZED_NAME = 'Gelöschtes Konto';
 
 const idString = (value) => (value ? value.toString() : null);
 
 /**
- * Deletes every file this customer's records point at, then the rows that
- * describe them. Files are keyed by studio + case on disk, never by customer,
- * so the paths have to be collected from the records before those are dropped.
- */
-const purgeFiles = async ({ customerId, caseDocs, sessionIds }) => {
-    const caseIds = caseDocs.map((c) => c._id);
-    const removed = { files: 0, directories: 0 };
-
-    // FileAsset.customer is optional, so an id-only query would miss assets
-    // that were linked to a case or session without carrying the customer.
-    const assetFilter = {
-        $or: [
-            { customer: customerId },
-            ...(caseIds.length ? [{ case: { $in: caseIds } }] : []),
-            ...(sessionIds.length ? [{ session: { $in: sessionIds } }] : []),
-        ],
-    };
-    const assets = await FileAsset.find(assetFilter).select('_id storage_path').lean();
-
-    for (const asset of assets) {
-        await removeFile(asset.storage_path);
-        removed.files += 1;
-    }
-
-    if (assets.length) {
-        await FileAccessAudit.deleteMany({ file: { $in: assets.map((a) => a._id) } });
-        await FileAsset.deleteMany({ _id: { $in: assets.map((a) => a._id) } });
-    }
-
-    // Signatures live in the case directory but are not tracked as FileAssets,
-    // so they have to be unlinked by their two well-known filenames. Older
-    // cases stored the image inline as base64 instead; those die with the Case.
-    for (const caseDoc of caseDocs) {
-        const studioId = idString(caseDoc.studio);
-        if (!studioId) continue;
-        for (const filename of [SIGNATURE_FILENAME, SIGNATURE_ANAMNESE_FILENAME]) {
-            await removeFile(signatureRelativePath(studioId, caseDoc._id, filename));
-            removed.files += 1;
-        }
-        await removeDirectory(`${studioId}/cases/${idString(caseDoc._id)}`);
-        removed.directories += 1;
-    }
-
-    // Session progress photos live under the studio, not the case.
-    const studioIds = [...new Set(caseDocs.map((c) => idString(c.studio)).filter(Boolean))];
-    for (const sessionId of sessionIds) {
-        for (const studioId of studioIds) {
-            await removeDirectory(`${studioId}/sessions/${idString(sessionId)}`);
-        }
-        removed.directories += 1;
-    }
-
-    return removed;
-};
-
-/**
- * Overwrites personal data on records the studio keeps: paid shop orders are
- * accounting documents (Stripe intent, commission, Elaya revenue share) and
- * transfer requests are consent audit trails. The rows stay, the person does
- * not. `customer` is `required` on both schemas, so the now-dangling id is left
- * in place rather than unset — it resolves to nothing once the Customer is gone.
+ * Soft-delete / account closure for customers.
+ *
+ * For the customer (App Store / self-service delete):
+ * - Login is permanently closed (gesperrt, credentials scrambled)
+ * - They can no longer access the app
+ * - Profile contact fields are anonymized
+ * - Open future appointments are cancelled
+ *
+ * For Elaya / studio tracking (kept in DB):
+ * - Customer shell + all cases, sessions, anamnesis, aftercare, photos
+ * - Chat history, activity events, Elaycoin ledger
+ * - Shop orders + transfer requests (PII stripped where needed)
+ *
+ * This is intentional soft-delete: "delete account" for the user, retain the
+ * operational history for platform/studio follow-up and legal retention.
  */
 const anonymizeRetainedRecords = async (customerId) => {
     const orders = await ShopOrder.updateMany(
@@ -129,11 +80,6 @@ const anonymizeRetainedRecords = async (customerId) => {
     };
 };
 
-/**
- * Drops any live socket for the deleted user. Socket auth only runs at
- * connection time, so an already-open connection would otherwise keep its
- * rooms; reconnecting is refused automatically once the User row is gone.
- */
 const disconnectUserSockets = (userId) => {
     const io = getIO();
     if (!io) return 0;
@@ -149,66 +95,128 @@ const disconnectUserSockets = (userId) => {
 };
 
 /**
- * Permanently erases a customer account: every record, every uploaded file, and
- * every credential. Irreversible, and required by the App Store privacy policy.
- *
- * Runs sequentially without a transaction — the deployment targets a standalone
- * mongod, where multi-document transactions are unavailable. The order is
- * therefore chosen so an interrupted run is safely resumable: leaf data first,
- * and the Customer plus User rows last, so the caller can always authenticate
- * and retry until the account is fully gone.
- *
  * @param {object} params
  * @param {import('mongoose').Types.ObjectId} params.customerId
  * @param {import('mongoose').Types.ObjectId} params.userId
- * @returns {Promise<object>} counts per collection, for the audit log
+ * @returns {Promise<object>} audit report
  */
 const deleteCustomerAccount = async ({ customerId, userId }) => {
-    const caseDocs = await Case.find({ customer: customerId }).select('_id studio').lean();
-    const caseIds = caseDocs.map((c) => c._id);
-
-    const sessionDocs = await Session.find({
-        $or: [{ customer: customerId }, ...(caseIds.length ? [{ case: { $in: caseIds } }] : [])],
-    })
-        .select('_id')
-        .lean();
-    const sessionIds = sessionDocs.map((s) => s._id);
-
-    const byCase = caseIds.length ? { case: { $in: caseIds } } : { _id: null };
-    const ownedBy = (extra) => ({ $or: [{ customer: customerId }, extra] });
-
-    const removedFiles = await purgeFiles({ customerId, caseDocs, sessionIds });
-
-    const deleted = {};
-    const run = async (key, promise) => {
+    const closed = {};
+    const retained = {};
+    const run = async (key, promise, bucket = closed) => {
         const result = await promise;
-        deleted[key] = result.deletedCount ?? 0;
+        bucket[key] = result.deletedCount ?? result.modifiedCount ?? result.matchedCount ?? 0;
     };
 
-    await run('nachsorge_checks', NachsorgeCheck.deleteMany(ownedBy(byCase)));
-    await run('anamnesis', Anamnesis.deleteMany(byCase));
-    await run('case_zones', CaseZone.deleteMany(byCase));
-    await run('sessions', Session.deleteMany(ownedBy(byCase)));
-    await run('appointments', Appointment.deleteMany(ownedBy(byCase)));
-    await run('chat_messages', ChatMessage.deleteMany({ customer: customerId }));
-    await run('chat_conversations', ChatConversation.deleteMany({ customer: customerId }));
-    await run('activity_events', ActivityEvent.deleteMany({ customer: customerId }));
-    await run('cases', Case.deleteMany({ customer: customerId }));
+    // Cancel open appointments — customer will not attend after account closure.
+    await run(
+        'future_appointments_cancelled',
+        Appointment.updateMany(
+            {
+                customer: customerId,
+                status: {
+                    $nin: [
+                        APPOINTMENT_STATUS.STORNIERT,
+                        APPOINTMENT_STATUS.CANCELLED,
+                        APPOINTMENT_STATUS.COMPLETED,
+                    ],
+                },
+            },
+            { $set: { status: APPOINTMENT_STATUS.STORNIERT } }
+        )
+    );
 
     const anonymized = await anonymizeRetainedRecords(customerId);
 
+    // Everything stays linked to the customer shell for studio/admin tracking.
+    const caseIds = await Case.find({ customer: customerId }).distinct('_id');
+    const [
+        casesCount,
+        appointmentsCount,
+        sessionsCount,
+        anamnesisCount,
+        nachsorgeCount,
+        chatMsgCount,
+        chatConvCount,
+        activityCount,
+    ] = await Promise.all([
+        Case.countDocuments({ customer: customerId }),
+        Appointment.countDocuments({ customer: customerId }),
+        Session.countDocuments({ customer: customerId }),
+        caseIds.length
+            ? Anamnesis.countDocuments({ case: { $in: caseIds } })
+            : Promise.resolve(0),
+        NachsorgeCheck.countDocuments({ customer: customerId }),
+        ChatMessage.countDocuments({ customer: customerId }),
+        ChatConversation.countDocuments({ customer: customerId }),
+        ActivityEvent.countDocuments({ customer: customerId }),
+    ]);
+
+    retained.cases = casesCount;
+    retained.appointments = appointmentsCount;
+    retained.sessions = sessionsCount;
+    retained.anamnesis = anamnesisCount;
+    retained.nachsorge_checks = nachsorgeCount;
+    retained.chat_messages = chatMsgCount;
+    retained.chat_conversations = chatConvCount;
+    retained.activity_events = activityCount;
+    retained.medical_and_treatment_records = true;
+    retained.photos_and_signatures = true;
+    retained.tracking_history = true;
+
+    // Only kill active sessions / reset tokens — not the historical record.
     await run('file_access_audits', FileAccessAudit.deleteMany({ user: userId }));
     await run('refresh_tokens', RefreshToken.deleteMany({ user: userId }));
     await run('password_reset_tokens', PasswordResetToken.deleteMany({ user: userId }));
 
-    // Last: the identity itself. The embedded Elaycoin ledger and activity log
-    // live on these documents and die with them.
-    await run('customers', Customer.deleteOne({ _id: customerId }));
-    await run('users', User.deleteOne({ _id: userId }));
+    const tombstoneEmail = `deleted+${idString(customerId)}@deleted.elaya.local`;
+    const customerUpdate = await Customer.updateOne(
+        { _id: customerId },
+        {
+            $set: {
+                vorname: ANONYMIZED_NAME,
+                nachname: '',
+                email: tombstoneEmail,
+                telefon: '',
+                geburtsdatum: null,
+                strasse: '',
+                plz: '',
+                ort: '',
+                land: '',
+                // Keep elaycoins ledger for tracking; zero spendable balance.
+                'elaycoins.balance': 0,
+                account_deleted_at: new Date(),
+                account_deletion_reason: 'customer_requested',
+            },
+        }
+    );
+    closed.customers_anonymized = customerUpdate.modifiedCount ?? 0;
+
+    // Close login permanently. Scramble email so the address can re-register.
+    const scrambledEmail = `deleted+${idString(userId)}.${crypto.randomBytes(6).toString('hex')}@deleted.elaya.local`;
+    const randomPassword = crypto.randomBytes(32).toString('hex');
+    const user = await User.findById(userId).select('+password');
+    if (user) {
+        user.email = scrambledEmail;
+        user.password = randomPassword;
+        user.status = USER_STATUS.GESPERRT;
+        user.customer_id = customerId;
+        user.name = ANONYMIZED_NAME;
+        await user.save();
+        closed.users_closed = 1;
+    } else {
+        closed.users_closed = 0;
+    }
 
     const socketsDropped = disconnectUserSockets(userId);
 
-    return { deleted, anonymized, files: removedFiles, sockets_disconnected: socketsDropped };
+    return {
+        closed,
+        anonymized,
+        retained,
+        sockets_disconnected: socketsDropped,
+        mode: 'soft_delete_account_closed_history_retained',
+    };
 };
 
 module.exports = {

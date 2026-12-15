@@ -130,6 +130,17 @@ const customerSchema = new mongoose.Schema(
             type: String,
             default: '',
         },
+        /** Set when the customer closes their account; medical records stay linked. */
+        account_deleted_at: {
+            type: Date,
+            default: null,
+            index: true,
+        },
+        account_deletion_reason: {
+            type: String,
+            default: '',
+            trim: true,
+        },
         platform_crm: {
             funnel_stage: {
                 type: String,

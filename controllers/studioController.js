@@ -446,7 +446,8 @@ const listPublicStudios = asyncHandler(async (req, res) => {
         });
     }
 
-    const filter = { status: STUDIO_STATUS.AKTIV };
+    // Never expose demo / test studios to customers.
+    const filter = { status: STUDIO_STATUS.AKTIV, is_demo: { $ne: true } };
     if (rawQ.length >= 3) {
         const escaped = rawQ.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         const re = new RegExp(escaped, 'i');
