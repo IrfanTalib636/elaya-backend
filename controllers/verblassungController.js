@@ -19,6 +19,7 @@ const {
 const { ELAYA_VERBLASSUNG_SYSTEM } = require('../content/aiPrompts');
 const {
     callClaude,
+    getModel,
     imageContentFromBuffer,
     isAiEnabled,
 } = require('../services/anthropicService');
@@ -267,7 +268,7 @@ const analyzeVerblassung = asyncHandler(async (req, res) => {
         mapped = { ...mapVerblassungResult(parsed), ai_available: true };
         rawAi = {
             parsed,
-            model: process.env.ANTHROPIC_MODEL || 'claude-sonnet-4-5',
+            model: getModel(),
             compared: true,
         };
         }

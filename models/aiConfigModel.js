@@ -37,7 +37,7 @@ const aiConfigSchema = new mongoose.Schema(
         },
         model_name: {
             type: String,
-            default: 'claude-sonnet-4-20250514',
+            default: 'claude-sonnet-5-5',
             trim: true,
             maxlength: 120,
         },

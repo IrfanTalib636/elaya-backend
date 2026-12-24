@@ -25,7 +25,7 @@ const getAiConfig = async () => {
     const prompts = mergePrompts(doc.prompts);
     return {
         prompts,
-        model_name: doc.model_name || 'claude-sonnet-4-20250514',
+        model_name: doc.model_name || 'claude-sonnet-5-5',
         updated_at: doc.updatedAt || null,
         updated_by: doc.updated_by || null,
     };

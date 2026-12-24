@@ -38,7 +38,7 @@ const assertRelevantTattooPhoto = async ({ buffer, mimeType, slot }) => {
     try {
         const response = await callClaude({
             system: ELAYA_TATTOO_PHOTO_VALIDATION_SYSTEM,
-            maxTokens: 256,
+            maxTokens: 1024,
             messages: [
                 {
                     role: 'user',

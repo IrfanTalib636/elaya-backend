@@ -235,7 +235,7 @@ const sendChat = asyncHandler(async (req, res) => {
     const { text } = await callClaude({
         system: systemPrompt,
         messages,
-        maxTokens: 1500,
+        maxTokens: 2048,
         expectJson: false,
     });
 

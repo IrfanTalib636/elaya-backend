@@ -177,7 +177,7 @@ Optional `SOCKET_IO_PATH` (default `/socket.io`).
 
 | Area | Status | Notes |
 |---|---|---|
-| **Anthropic proxy** | ✅ Done | Server-side only — `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` (default Sonnet), `AI_ENABLED` |
+| **Anthropic proxy** | ✅ Done | Server-side only — `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` (default `claude-sonnet-5-5`), `AI_ENABLED` |
 | **Photo upload** | ✅ Done | `POST /files/staging` with `slot=nachsorge` → `foto_file_id` |
 | **Stage 1 photo-check** | ✅ Done | `POST /nachsorge/photo-check` — vision-only ampel |
 | **Stage 2 check** | ✅ Done | `POST /nachsorge/check` — photo + symptoms (photo wins), persist, `nachsorge_check` coins |

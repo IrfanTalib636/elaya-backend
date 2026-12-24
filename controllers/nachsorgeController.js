@@ -14,6 +14,7 @@ const { FILE_AUDIT_ACTION, FILE_STATUS } = require('../config/storageConfig');
 const { ELAYA_NACHSORGE_SYSTEM } = require('../content/aiPrompts');
 const {
     callClaude,
+    getModel,
     imageContentFromBuffer,
     isAiEnabled,
 } = require('../services/anthropicService');
@@ -561,7 +562,7 @@ Auffälligkeiten: ${(photoStage.foto_auffaelligkeiten || []).join(', ') || 'kein
         rawAi = {
             photo: photoCall.parsed,
             combined: combinedCall.parsed,
-            model: process.env.ANTHROPIC_MODEL || 'claude-sonnet-4-5',
+            model: getModel(),
         };
 
         if (previousPhoto?.buffer) {
@@ -570,7 +571,7 @@ Auffälligkeiten: ${(photoStage.foto_auffaelligkeiten || []).join(', ') || 'kein
                 : 'unbekannt';
             const progressionCall = await callClaude({
                 system: nachsorgeSystem,
-                maxTokens: 1024,
+                maxTokens: 2048,
                 messages: [
                     {
                         role: 'user',

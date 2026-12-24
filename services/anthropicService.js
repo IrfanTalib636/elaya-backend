@@ -2,13 +2,25 @@ const ApiError = require('../utils/ApiError');
 
 const ANTHROPIC_API_URL = 'https://api.anthropic.com/v1/messages';
 const ANTHROPIC_VERSION = '2023-06-01';
+const DEFAULT_MODEL = 'claude-sonnet-5-5';
+const RETIRED_MODELS = new Set([
+    'claude-sonnet-4-5',
+    'claude-sonnet-4-5-20250929',
+    'claude-sonnet-4-20250514',
+    'claude-sonnet-4',
+    'claude-sonnet-4-0',
+]);
 
 const isAiEnabled = () => {
     if (process.env.AI_ENABLED === 'false') return false;
     return Boolean(process.env.ANTHROPIC_API_KEY?.trim());
 };
 
-const getModel = () => process.env.ANTHROPIC_MODEL || 'claude-sonnet-4-5';
+const getModel = () => {
+    const configured = String(process.env.ANTHROPIC_MODEL || DEFAULT_MODEL).trim();
+    if (!configured || RETIRED_MODELS.has(configured)) return DEFAULT_MODEL;
+    return configured;
+};
 
 /**
  * Strip markdown fences and parse model JSON output.
@@ -30,12 +42,22 @@ const parseJsonFromModelText = (text) => {
     }
 };
 
+const extractTextFromContent = (content = []) =>
+    (Array.isArray(content) ? content : [])
+        .filter((block) => block && block.type === 'text' && typeof block.text === 'string')
+        .map((block) => block.text)
+        .join('\n')
+        .trim();
+
 /**
  * Call Claude Messages API (server-side only).
- * @param {{ system: string, messages: object[], maxTokens?: number }} opts
+ * Sonnet 5.5: no sampling params, no assistant prefill, no thinking.disabled.
+ * between_tools keeps the previous no-up-front-thinking behaviour.
+ *
+ * @param {{ system: string, messages: object[], maxTokens?: number, expectJson?: boolean }} opts
  * @returns {Promise<{ text: string, raw: object, parsed: object|null }>}
  */
-const callClaude = async ({ system, messages, maxTokens = 2048, expectJson = true }) => {
+const callClaude = async ({ system, messages, maxTokens = 4096, expectJson = true }) => {
     if (!isAiEnabled()) {
         const err = new ApiError(
             503,
@@ -61,6 +83,8 @@ const callClaude = async ({ system, messages, maxTokens = 2048, expectJson = tru
                 max_tokens: maxTokens,
                 system,
                 messages,
+                thinking: { type: 'between_tools' },
+                output_config: { effort: 'medium' },
             }),
         });
     } catch (networkErr) {
@@ -86,8 +110,24 @@ const callClaude = async ({ system, messages, maxTokens = 2048, expectJson = tru
         throw err;
     }
 
-    const text =
-        (raw.content || []).find((block) => block.type === 'text')?.text || '';
+    if (raw.stop_reason === 'refusal') {
+        const err = new ApiError(502, 'AI refused to complete this request');
+        err.code = 'AI_REFUSAL';
+        throw err;
+    }
+
+    const text = extractTextFromContent(raw.content);
+
+    if (!text) {
+        const err = new ApiError(
+            502,
+            raw.stop_reason === 'max_tokens'
+                ? 'AI response hit the token limit before returning text'
+                : 'Empty AI response'
+        );
+        err.code = 'AI_UPSTREAM';
+        throw err;
+    }
 
     let parsed = null;
     if (expectJson) {
